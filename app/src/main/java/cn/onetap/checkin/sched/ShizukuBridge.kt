@@ -18,6 +18,10 @@ import kotlinx.coroutines.sync.withLock
 import rikka.shizuku.Shizuku
 import java.util.concurrent.atomic.AtomicReference
 
+private const val DAEMON_BIND_TIMEOUT_MS = 15_000L
+// 为绑定、固定命令和命令输出收尾预留时间。
+internal const val SHIZUKU_COMMAND_BUDGET_MS = DAEMON_BIND_TIMEOUT_MS + DAEMON_COMMAND_TIMEOUT_MS + 2_000L
+
 object ShizukuBridge {
     private val mutableState = MutableStateFlow(ShizukuState.NOT_RUNNING)
     private val mutableDaemonActive = MutableStateFlow(false)
@@ -104,6 +108,22 @@ object ShizukuBridge {
         } finally { refresh() }
     }
 
+    internal suspend fun openHeybox(): Boolean = runHeyboxCommand { it.openHeybox() }
+
+    internal suspend fun returnHome(): Boolean = runHeyboxCommand { it.returnHome() }
+
+    private suspend fun runHeyboxCommand(action: (IShizukuDaemon) -> Boolean): Boolean = withContext(Dispatchers.IO) {
+        try {
+            val service = withTimeoutOrNull(DAEMON_BIND_TIMEOUT_MS) {
+                operations.withLock {
+                    if (detectState() == ShizukuState.READY) bindDaemon() else null
+                }
+            }
+            service != null && action(service)
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) { false }
+    }
+
     private fun detectState(): ShizukuState {
         val ctx = context ?: return ShizukuState.NOT_RUNNING
         try {
@@ -130,7 +150,7 @@ object ShizukuBridge {
         binding.set(connection)
         try {
             Shizuku.bindUserService(connection.args, connection)
-            return withTimeoutOrNull(15_000L) { connection.ready.await() }
+            return withTimeoutOrNull(DAEMON_BIND_TIMEOUT_MS) { connection.ready.await() }
                 ?: throw java.util.concurrent.TimeoutException("Shizuku 服务连接超时")
         } catch (e: Exception) {
             if (binding.compareAndSet(connection, null)) {

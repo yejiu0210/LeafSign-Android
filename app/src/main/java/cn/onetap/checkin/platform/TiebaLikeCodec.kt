@@ -131,6 +131,11 @@ internal object TiebaLikeCodec {
     }
 
     fun readFields(bduss: String) = mapOf("BDUSS" to bduss, "_client_type" to "2", "_client_version" to READ_VERSION)
+    fun candidateFields(bduss: String, forumName: String, page: Int, limit: Int) = readFields(bduss) + mapOf(
+        // frs/page uses zero for the first page and the actual page number thereafter.
+        "kw" to forumName, "pn" to (if (page == 1) 0 else page).toString(), "rn" to limit.toString(),
+        "rn_need" to (limit + 5).toString(), "sort_type" to "0", "is_good" to "0"
+    )
     fun writeFields(bduss: String, tbs: String, post: Post, cuid: String) = mapOf(
         "BDUSS" to bduss, "_client_version" to WRITE_VERSION, "agree_type" to "2", "cuid" to cuid,
         // The wire key is obj_type. aiotieba 50d2bb0c renamed it during a local type refactor;

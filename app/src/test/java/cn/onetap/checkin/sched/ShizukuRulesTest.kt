@@ -26,4 +26,10 @@ class ShizukuRulesTest {
             assertNull(keepAliveCommand(id, "cn.onetap.checkin"))
         }
     }
+
+    @Test fun heyboxCommandsOnlyUseFixedArguments() {
+        assertEquals(listOf("/system/bin/monkey", "-p", "com.max.xiaoheihe", "-c", "android.intent.category.LAUNCHER", "1"),
+            openHeyboxCommand())
+        assertEquals(listOf("/system/bin/input", "keyevent", "KEYCODE_HOME"), returnHomeCommand())
+    }
 }

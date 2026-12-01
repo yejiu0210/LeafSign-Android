@@ -33,7 +33,9 @@ data class Record(
 )
 data class Settings(val auto: Boolean = false, val hour: Int = 9, val minute: Int = 0, val notifications: Boolean = false, val offerCatchup: Boolean = true, val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val concurrency: Int = 4, val useAlarmClock: Boolean = true, val shizukuDaemon: Boolean = false, val lastAutoRunDate: String = "",
-    val autoRetry: Boolean = true)
+    val autoRetry: Boolean = true,
+    /** 定时签到发现小黑盒没签时，用 Shizuku 拉起小黑盒 App（打开即签到）。默认关闭，打开 App 会打断正在用的手机。 */
+    val heyboxAutoOpen: Boolean = false)
 /** Encrypted continuation state for multi-step actions; never contains platform credentials. */
 data class TaskCheckpoint(val accountId: String, val targetId: String, val period: String, val values: Map<String,String>)
 data class AppState(val accounts: List<Account> = emptyList(), val records: List<Record> = emptyList(), val settings: Settings = Settings(), val checkpoints: List<TaskCheckpoint> = emptyList())
@@ -45,14 +47,14 @@ internal object SettingsJson {
         put("themeMode", settings.themeMode.name)
         put("concurrency", settings.concurrency); put("useAlarmClock", settings.useAlarmClock)
         put("shizukuDaemon", settings.shizukuDaemon); put("lastAutoRunDate", settings.lastAutoRunDate)
-        put("autoRetry", settings.autoRetry)
+        put("autoRetry", settings.autoRetry); put("heyboxAutoOpen", settings.heyboxAutoOpen)
     }
     fun decode(value: JSONObject) = Settings(
         value.optBoolean("auto"), value.optInt("hour", 9), value.optInt("minute", 0),
         value.optBoolean("notifications"), value.optBoolean("offerCatchup", true),
         ThemeMode.fromStored(value.optString("themeMode")), value.optInt("concurrency", 4).coerceIn(1, 8),
         value.optBoolean("useAlarmClock", true), value.optBoolean("shizukuDaemon", false), value.optString("lastAutoRunDate", ""),
-        value.optBoolean("autoRetry", true)
+        value.optBoolean("autoRetry", true), value.optBoolean("heyboxAutoOpen", false)
     )
 }
 
@@ -135,6 +137,8 @@ object Rules {
         TaskStatus.SUCCESS -> "点赞完成"
         TaskStatus.ALREADY -> "今日点赞任务已完成"
         TaskStatus.PENDING -> "待点赞"
+        // 这个吧最近的帖子都赞过了，挑不出新帖子，不是失败
+        TaskStatus.INELIGIBLE -> "最近都赞过了"
         else -> status.title
     } else if (targetId == "heybox:daily" && status in setOf(TaskStatus.MANUAL, TaskStatus.PENDING)) {
         // 小黑盒只能打开 App 签到，没签时提示去打开，而不是泛泛的「需要手动验证」

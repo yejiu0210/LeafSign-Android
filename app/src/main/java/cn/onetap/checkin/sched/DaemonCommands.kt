@@ -1,6 +1,9 @@
 package cn.onetap.checkin.sched
 
+import cn.onetap.checkin.platform.HeyboxAdapter
 import java.util.concurrent.TimeUnit
+
+internal const val DAEMON_COMMAND_TIMEOUT_MS = 15_000L
 
 /** No shell interpreter or caller-provided command text. The package comes only from BuildConfig. */
 internal fun keepAliveCommand(commandId: Int, pkg: String): List<String>? = when (commandId) {
@@ -13,6 +16,11 @@ internal fun keepAliveCommand(commandId: Int, pkg: String): List<String>? = when
     6 -> listOf("/system/bin/cmd", "appops", "set", pkg, "10008", "allow")
     else -> null
 }
+
+internal fun openHeyboxCommand(): List<String> = listOf("/system/bin/monkey", "-p", HeyboxAdapter.APP_PACKAGE,
+    "-c", "android.intent.category.LAUNCHER", "1")
+
+internal fun returnHomeCommand(): List<String> = listOf("/system/bin/input", "keyevent", "KEYCODE_HOME")
 
 internal data class DaemonCommandResult(val ok: Boolean, val output: String) {
     fun reply(): String = (if (ok) "ok\n" else "fail\n") + output.take(500)
@@ -42,7 +50,7 @@ internal fun runDaemonCommand(command: List<String>): DaemonCommandResult {
         } catch (_: java.io.IOException) { /* The timeout path closes the pipe. */ }
     }, "checkin-command-output").apply { isDaemon = true; start() }
     try {
-        val finished = process.waitFor(15, TimeUnit.SECONDS)
+        val finished = process.waitFor(DAEMON_COMMAND_TIMEOUT_MS, TimeUnit.MILLISECONDS)
         if (!finished) process.destroyForcibly()
         reader.join(200)
         return synchronized(output) {

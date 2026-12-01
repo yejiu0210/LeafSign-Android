@@ -22,11 +22,24 @@ class NotificationRulesTest {
             assertFalse(needsHeyboxReminder(source, emptyList()))
             assertFalse(needsHeyboxReminder(source, otherRecords))
             assertTrue(needsHeyboxReminder(source, otherRecords + manual))
+            assertEquals(manual, heyboxReminderRecord(source, otherRecords + manual))
             assertEquals(0, newRetryableItemCount(source, listOf(manual)))
         }
         for (source in listOf("test", "manual", "external")) {
             assertFalse(needsHeyboxReminder(source, listOf(manual)))
         }
+    }
+
+    @Test fun autoOpenRequiresOptInReadyShizukuAndNoAttemptToday() {
+        val today = "2026-11-25"
+        val yesterday = "2026-11-24"
+        assertFalse(shouldAutoOpenHeybox(false, ShizukuState.READY, null, today))
+        for (state in ShizukuState.entries.filterNot { it == ShizukuState.READY }) {
+            assertFalse(shouldAutoOpenHeybox(true, state, null, today))
+        }
+        assertFalse(shouldAutoOpenHeybox(true, ShizukuState.READY, today, today))
+        assertTrue(shouldAutoOpenHeybox(true, ShizukuState.READY, yesterday, today))
+        assertTrue(shouldAutoOpenHeybox(true, ShizukuState.READY, null, today))
     }
 
     @Test fun everySkipIsSilentRegardlessOfSwitchAndFailureBudget() {

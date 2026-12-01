@@ -11,6 +11,7 @@ import java.io.IOException
 /** Synthetic protocol fixtures only: no real account credentials or network requests. */
 class TiebaLikeTaskTest {
     private val uid="100";private val bduss="synthetic-session";private val tbs="0123456789abcdef0123456789"
+    private val noCandidate=TaskResult(TaskStatus.INELIGIBLE,"最近的帖子你都赞过了","tieba like no unliked candidate")
     private val target=TiebaLikeTask.target(uid,"10","测试")
     private val forum=Target("tieba:forum:10","forum","测试吧",metadata=mapOf("ownerUserId" to uid,"forumId" to "10","forumName" to "测试"))
     private val account=Account("account-main",Platform.TIEBA,uid,"测试账号","主账号",bduss,listOf(forum,target),setOf(target.id))
@@ -30,18 +31,25 @@ class TiebaLikeTaskTest {
         var responseOwner=owner
         var responseForum=initialForum
         var candidateThreads=listOf(candidateThread)
+        var laterPages=emptyMap<String,List<String>>()
         var onRead:((JSONObject,Map<String,String>)->Unit)?=null
         var onCandidates:(()->Unit)?=null
         var onWrite:(()->Unit)?=null
         val writes=mutableListOf<Map<String,String>>()
         val reads=mutableListOf<Map<String,String>>()
+        val pages=mutableListOf<String>()
         fun call(path:String,fields:Map<String,String>):JSONObject {
             assertEquals(bduss,fields["BDUSS"])
             return when(path) {
                 "/c/f/frs/page" -> {
+                    val pn=fields.getValue("pn")
+                    pages+=pn
+                    assertEquals("10",fields["rn"])
+                    assertEquals("15",fields["rn_need"])
                     onCandidates?.invoke()
+                    val threads=if(pn=="0") candidateThreads else laterPages[pn].orEmpty()
                     JSONObject().put("error_code",0).put("user",user()).put("forum",JSONObject().put("id",responseForum))
-                        .put("thread_list",JSONArray().apply {candidateThreads.forEach {put(JSONObject().put("id",it).put("tid",it).put("fid",responseForum))}})
+                        .put("thread_list",JSONArray().apply {threads.forEach {put(JSONObject().put("id",it).put("tid",it).put("fid",responseForum))}})
                 }
                 "/c/f/pb/page" -> {
                     reads+=fields
@@ -77,11 +85,17 @@ class TiebaLikeTaskTest {
             override fun postForm(url:String,fields:Map<String,String>,headers:Map<String,String>):JSONObject=error("unused")
         },pause={waits+=it;now+=it},clock={now})
         val store=MemoryStore(AppState(accounts=listOf(account)))
-        val api=Api()
+        val api=Api().apply {
+            liked=true
+            laterPages=mapOf("2" to listOf("21"))
+        }
+        val detailTimes=mutableListOf<Long>()
+        api.onRead={_,_ -> detailTimes+=now}
         adapter.paceWrites(uid) // A preceding forum sign shares the very same account throttle.
         val task=TiebaLikeTask(store,api::call,{0},adapter::paceWrites)
         assertEquals(TaskStatus.SUCCESS,task.execute(uid,bduss,tbs,target,listOf(forum)).status)
-        assertEquals(listOf(5000L),waits)
+        assertEquals(List(5) {5000L},waits)
+        assertEquals(listOf(5000L,10000L,15000L,25000L),detailTimes)
         assertEquals(1,api.writes.size)
     }
     private fun checkpoint(stage:String,likes:Int=0,unlikes:Int=0,accountId:String=account.id,period:String=Rules.period(target)) =
@@ -188,16 +202,38 @@ class TiebaLikeTaskTest {
         assertEquals(listOf("20","21","22","22","22"),api.reads.map {it["kz"]})
         assertTrue(api.liked)
     }
-    @Test fun allCandidatesAlreadyLikedMeansNoWrites() {
+    @Test fun secondPageFindsUnlikedThreadWithoutRereadingFirstPageCandidates() {
         val store=MemoryStore(AppState(listOf(account)));val api=Api().apply {
-            candidateThreads=(20..31).map {it.toString()}
+            candidateThreads=(20..29).map {it.toString()}
             likedThreads.addAll(candidateThreads)
+            laterPages=mapOf("2" to listOf("29","30"),"3" to listOf("31"))
+        }
+        api.onWrite={
+            assertEquals("30",store.state.checkpoints.single().values["threadId"])
+            assertEquals("like_sent",store.state.checkpoints.single().values["stage"])
+        }
+        assertEquals(TaskStatus.SUCCESS,task(store,api).execute(uid,bduss,tbs,target,listOf(forum)).status)
+        assertEquals(listOf("0","2"),api.pages)
+        assertEquals((20..29).map {it.toString()}+List(3) {"30"},api.reads.map {it["kz"]})
+        assertEquals(listOf("30"),api.writes.map {it["thread_id"]})
+    }
+    @Test fun threeLikedPagesAreIneligibleAndReusedWithoutRequestsAfterRestart() {
+        val store=MemoryStore(AppState(listOf(account)));val api=Api().apply {
+            candidateThreads=(20..29).map {it.toString()}
+            laterPages=mapOf("2" to (30..39).map {it.toString()},"3" to (40..49).map {it.toString()},"4" to listOf("50"))
+            likedThreads.addAll((20..49).map {it.toString()})
         }
         val result=task(store,api).execute(uid,bduss,tbs,target,listOf(forum))
-        assertEquals(TaskStatus.UNKNOWN,result.status)
-        assertEquals("测试吧暂无可用帖子，请稍后重试",result.message)
-        assertEquals(10,api.reads.size)
-        assertTrue(api.writes.isEmpty());assertTrue(store.state.checkpoints.isEmpty())
+        assertEquals(noCandidate,result)
+        val saved=store.state.checkpoints.single()
+        assertEquals(Rules.period(target),saved.period)
+        val restarted=task(MemoryStore(store.state),api)
+        assertEquals(result,restarted.query(uid,bduss,target))
+        assertEquals(result,restarted.execute(uid,bduss,tbs,target,listOf(forum)))
+        assertNull(task(MemoryStore(store.state.copy(checkpoints=listOf(saved.copy(period="earlier")))),api).query(uid,bduss,target))
+        assertEquals(listOf("0","2","3"),api.pages)
+        assertEquals((20..49).map {it.toString()},api.reads.map {it["kz"]})
+        assertTrue(api.writes.isEmpty())
     }
     @Test fun likeTimeoutIsReconciledWithReadAndNeverSwitchesThread() {
         val store=MemoryStore(AppState(listOf(account)));val api=Api().apply {timeoutOnLike=true}
@@ -243,10 +279,9 @@ class TiebaLikeTaskTest {
         val store=MemoryStore(AppState(listOf(account),checkpoints=listOf(checkpoint("unlike_sent",unlikes=1))))
         val api=Api().apply {liked=true}
         var searches=0
-        api.onCandidates={searches++}
+        api.onCandidates={searches++;throw IOException("synthetic timeout")}
         repeat(2) {
-            val result=task(store,api).execute(uid,bduss,tbs,target,listOf(forum))
-            assertEquals("测试吧暂无可用帖子，请稍后重试",result.message)
+            assertThrows(IOException::class.java) { task(store,api).execute(uid,bduss,tbs,target,listOf(forum)) }
         }
         api.candidateThreads=listOf("20","21")
         val result=task(store,api).execute(uid,bduss,tbs,target,listOf(forum))
@@ -256,6 +291,18 @@ class TiebaLikeTaskTest {
         assertEquals("20",store.state.checkpoints.single().values["excludedThreadIds"])
         assertEquals(2,searches)
         assertTrue(api.writes.isEmpty())
+    }
+    @Test fun replacementResumesTheSameSearchAfterCandidateBecomesLiked() {
+        val store=MemoryStore(AppState(listOf(account)));val api=Api().apply {
+            liked=true
+            laterPages=mapOf("2" to listOf("20","21"),"3" to listOf("21","22"))
+            onRead={_,fields -> if(fields["kz"]=="21") likedThreads.add("21")}
+        }
+        assertEquals(TaskStatus.SUCCESS,task(store,api).execute(uid,bduss,tbs,target,listOf(forum)).status)
+        assertEquals(listOf("0","2","3"),api.pages)
+        assertEquals(listOf("20","21","21","22","22","22"),api.reads.map {it["kz"]})
+        assertEquals(listOf("22"),api.writes.map {it["thread_id"]})
+        assertEquals("1",store.state.checkpoints.single().values["replacementCount"])
     }
     @Test fun secondReadCanConfirmDelayedLikeWithoutAnotherWrite() {
         val store=MemoryStore(AppState(listOf(account)));val api=Api().apply {changeOnWrite=false}
@@ -371,12 +418,12 @@ class TiebaLikeTaskTest {
             onRead={body,_ -> body.getJSONObject("forum").put("id",0)}
             onCandidates={searches++;assertEquals("true",store.state.checkpoints.single().values["candidateRepairUsed"])}
         }
-        assertEquals(TaskStatus.UNKNOWN,task(store,api).execute(uid,bduss,tbs,target,listOf(forum)).status)
-        assertEquals(1,searches);assertEquals(11,api.reads.size)
+        assertEquals(noCandidate,task(store,api).execute(uid,bduss,tbs,target,listOf(forum)))
+        assertEquals(3,searches);assertEquals(11,api.reads.size)
         assertEquals((20..30).map {it.toString()},api.reads.map {it["kz"]})
-        expectStatus(TaskStatus.UNKNOWN){task(store,api).query(uid,bduss,target)}
-        expectStatus(TaskStatus.UNKNOWN){task(store,api).execute(uid,bduss,tbs,target,listOf(forum))}
-        assertEquals(1,searches);assertTrue(api.writes.isEmpty())
+        assertEquals(noCandidate,task(store,api).query(uid,bduss,target))
+        assertEquals(noCandidate,task(store,api).execute(uid,bduss,tbs,target,listOf(forum)))
+        assertEquals(3,searches);assertEquals(11,api.reads.size);assertTrue(api.writes.isEmpty())
         assertEquals("20",store.state.checkpoints.single().values["threadId"])
         assertEquals("true",store.state.checkpoints.single().values["candidateRepairUsed"])
     }
@@ -433,16 +480,16 @@ class TiebaLikeTaskTest {
         assertEquals("complete",store.state.checkpoints.single().values["stage"])
         assertEquals("1",store.state.checkpoints.single().values["likeAttempts"])
     }
-    @Test fun unavailableCandidateSearchChecksAtMostTenWithoutSavingOrWritingRejectedThreads() {
+    @Test fun unavailableCandidateSearchChecksAtMostTenPerPageWithoutSelectingOrWritingRejectedThreads() {
         val store=MemoryStore(AppState(listOf(account)));val api=Api().apply {
             candidateThreads=(20..31).map {it.toString()}
             onRead={body,_ -> body.put("error_code",4).put("error_msg","贴子可能已被删除").remove("thread")}
         }
         val result=task(store,api).execute(uid,bduss,tbs,target,listOf(forum))
-        assertEquals(TaskStatus.UNKNOWN,result.status)
-        assertEquals("测试吧暂无可用帖子，请稍后重试",result.message)
+        assertEquals(noCandidate,result)
+        assertEquals(listOf("0","2","3"),api.pages)
         assertEquals((20..29).map {it.toString()},api.reads.map {it["kz"]})
-        assertTrue(api.writes.isEmpty());assertTrue(store.state.checkpoints.isEmpty())
+        assertTrue(api.writes.isEmpty());assertFalse(store.state.checkpoints.single().values.containsKey("threadId"))
     }
     @Test fun savedUnwrittenUnavailableThreadUsesOnlyOnePersistedCandidateRepairBudget() {
         val store=MemoryStore(AppState(listOf(account),checkpoints=listOf(checkpoint("selected"))))
@@ -470,11 +517,11 @@ class TiebaLikeTaskTest {
             onRead={body,_ -> body.put("error_code",4).put("error_msg","贴子可能已被删除").remove("thread")}
             onCandidates={searches++;assertEquals("true",store.state.checkpoints.single().values["candidateRepairUsed"])}
         }
-        assertEquals(TaskStatus.UNKNOWN,task(store,api).execute(uid,bduss,tbs,target,listOf(forum)).status)
-        assertEquals(1,searches);assertEquals(11,api.reads.size)
-        expectStatus(TaskStatus.UNKNOWN){task(store,api).query(uid,bduss,target)}
-        expectStatus(TaskStatus.UNKNOWN){task(store,api).execute(uid,bduss,tbs,target,listOf(forum))}
-        assertEquals(1,searches);assertTrue(api.writes.isEmpty())
+        assertEquals(noCandidate,task(store,api).execute(uid,bduss,tbs,target,listOf(forum)))
+        assertEquals(3,searches);assertEquals(11,api.reads.size)
+        assertEquals(noCandidate,task(store,api).query(uid,bduss,target))
+        assertEquals(noCandidate,task(store,api).execute(uid,bduss,tbs,target,listOf(forum)))
+        assertEquals(3,searches);assertEquals(11,api.reads.size);assertTrue(api.writes.isEmpty())
         assertEquals("20",store.state.checkpoints.single().values["threadId"])
         assertEquals("true",store.state.checkpoints.single().values["candidateRepairUsed"])
     }
@@ -514,9 +561,10 @@ class TiebaLikeTaskTest {
                 onRead={body,_ -> if(missing)body.remove("forum") else body.getJSONObject("forum").put("id",11)}
             }
             if(missing) expectStatus(TaskStatus.UNKNOWN){task(store,api).execute(uid,bduss,tbs,target,listOf(forum))}
-            else assertEquals(TaskStatus.UNKNOWN,task(store,api).execute(uid,bduss,tbs,target,listOf(forum)).status)
+            else assertEquals(noCandidate,task(store,api).execute(uid,bduss,tbs,target,listOf(forum)))
             assertEquals(if(missing)1 else 10,api.reads.size)
-            assertTrue(api.writes.isEmpty());assertTrue(store.state.checkpoints.isEmpty())
+            assertEquals(if(missing)listOf("0") else listOf("0","2","3"),api.pages)
+            assertTrue(api.writes.isEmpty());assertEquals(if(missing)0 else 1,store.state.checkpoints.size)
         }
     }
     @Test fun oldUnwrittenMismatchedCandidateCanBeReplacedOnceWithVerifiedCandidateInSameForum() {
@@ -556,13 +604,13 @@ class TiebaLikeTaskTest {
             onRead={body,_ -> body.getJSONObject("forum").put("id",11)}
             onCandidates={searches++;assertEquals("true",store.state.checkpoints.single().values["candidateRepairUsed"])}
         }
-        assertEquals(TaskStatus.UNKNOWN,task(store,api).execute(uid,bduss,tbs,target,listOf(forum)).status)
-        assertEquals(1,searches);assertEquals("20",store.state.checkpoints.single().values["threadId"])
+        assertEquals(noCandidate,task(store,api).execute(uid,bduss,tbs,target,listOf(forum)))
+        assertEquals(3,searches);assertEquals("20",store.state.checkpoints.single().values["threadId"])
         assertEquals("true",store.state.checkpoints.single().values["candidateRepairUsed"])
         assertEquals(11,api.reads.size)
-        expectStatus(TaskStatus.UNKNOWN){task(store,api).query(uid,bduss,target)}
-        expectStatus(TaskStatus.UNKNOWN){task(store,api).execute(uid,bduss,tbs,target,listOf(forum))}
-        assertEquals(1,searches);assertTrue(api.writes.isEmpty())
+        assertEquals(noCandidate,task(store,api).query(uid,bduss,target))
+        assertEquals(noCandidate,task(store,api).execute(uid,bduss,tbs,target,listOf(forum)))
+        assertEquals(3,searches);assertEquals(11,api.reads.size);assertTrue(api.writes.isEmpty())
     }
     @Test fun sentWriteOrOwnerFailureCannotReplaceCandidateOrResetAttempts() {
         for(prior in listOf(checkpoint("like_sent",likes=1),checkpoint("unlike_sent",unlikes=1),checkpoint("selected"))) {

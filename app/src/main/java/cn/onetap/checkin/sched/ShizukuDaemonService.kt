@@ -15,9 +15,20 @@ class ShizukuDaemonService() : IShizukuDaemon.Stub() {
 
     override fun runKeepAlive(commandId: Int): String {
         val command = keepAliveCommand(commandId, pkg) ?: return "fail\n未知命令 ID"
-        return try { runDaemonCommand(command).reply() }
-        catch (e: InterruptedException) { Thread.currentThread().interrupt(); "fail\nInterruptedException" }
-        catch (e: Exception) { "fail\n${e.javaClass.simpleName}" }
+        return runFixedCommand(command).reply()
+    }
+
+    override fun openHeybox(): Boolean = runFixedCommand(openHeyboxCommand()).ok
+
+    override fun returnHome(): Boolean = runFixedCommand(returnHomeCommand()).ok
+
+    private fun runFixedCommand(command: List<String>): DaemonCommandResult = try {
+        runDaemonCommand(command)
+    } catch (e: InterruptedException) {
+        Thread.currentThread().interrupt()
+        DaemonCommandResult(false, "InterruptedException")
+    } catch (e: Exception) {
+        DaemonCommandResult(false, e.javaClass.simpleName)
     }
 
     override fun setSchedule(enabled: Boolean, hour: Int, minute: Int) = synchronized(lock) {

@@ -137,6 +137,12 @@ internal fun SettingsScreen(
                 description = "有失败或待确认的项时，5 分钟后只重跑这些项，每天最多 3 次") { v ->
                 saveSettings(schedule = true) { it.copy(autoRetry = v) }
             }
+            if (state.accounts.any { it.platform == Platform.HEYBOX }) {
+                SettingSwitch("自动打开小黑盒签到", settings.heyboxAutoOpen, !busy,
+                    description = "需要 Shizuku。定时签到时如果小黑盒还没签，会自动打开小黑盒签到，再回到桌面；正在用手机时会被打断一下") { v ->
+                    saveSettings { it.copy(heyboxAutoOpen = v) }
+                }
+            }
             SettingSwitch("闹钟模式", settings.useAlarmClock, !busy,
                 description = "最准时，系统休眠也会按时唤醒；状态栏会显示一个闹钟图标") { v ->
                 saveSettings(schedule = true) { it.copy(useAlarmClock = v) }

@@ -121,7 +121,11 @@ internal fun TiebaSummary(a: Account, rows: List<Triple<Target, TaskStatus, Reco
     val likes = rows.filter { isLike(it.first) }
     fun done(list: List<Triple<Target, TaskStatus, Record?>>) = list.count { bucketOf(it.second) == Bucket.DONE }
     // 首页只露出需要处理的项（失败、要验证、结果未确认等），最多 3 个
-    val problems = rows.filter { bucketOf(it.second) == Bucket.ATTENTION || it.second in setOf(TaskStatus.UNKNOWN, TaskStatus.INTERRUPTED) }
+    // 点赞「最近都赞过了」不算问题，不放进需要处理的列表
+    val problems = rows.filter { (t, s, _) ->
+        !(isLike(t) && s == TaskStatus.INELIGIBLE) &&
+            (bucketOf(s) == Bucket.ATTENTION || s in setOf(TaskStatus.UNKNOWN, TaskStatus.INTERRUPTED))
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -198,7 +202,7 @@ private fun ForumCard(p: ForumPair) {
 
 @Composable
 private fun MiniStatus(label: String, status: TaskStatus) {
-    val text = when (bucketOf(status)) {
+    val text = if (label == "点赞" && status == TaskStatus.INELIGIBLE) "都赞过了" else when (bucketOf(status)) {
         Bucket.DONE -> "已$label"
         Bucket.ATTENTION -> status.title
         Bucket.PENDING -> if (status == TaskStatus.PENDING) "待$label" else status.title

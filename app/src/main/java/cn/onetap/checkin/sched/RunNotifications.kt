@@ -19,7 +19,10 @@ import cn.onetap.checkin.platform.HeyboxAdapter
 private val heyboxReminderSources = setOf("alarm", "backup", "shizuku", "catchup", RETRY_SOURCE)
 
 internal fun needsHeyboxReminder(source: String, newRecords: List<Record>): Boolean =
-    source in heyboxReminderSources && newRecords.any {
+    heyboxReminderRecord(source, newRecords) != null
+
+internal fun heyboxReminderRecord(source: String, newRecords: List<Record>): Record? =
+    if (source !in heyboxReminderSources) null else newRecords.firstOrNull {
         it.platform == Platform.HEYBOX && it.targetId == HeyboxAdapter.TARGET_ID &&
             it.status == TaskStatus.MANUAL && it.diagnostic == HeyboxAdapter.OPEN_APP_DIAGNOSTIC
     }
@@ -67,6 +70,10 @@ internal object RunNotifications {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
         }
         show(app, HEYBOX_REMINDER_ID, notification.build())
+    }
+
+    fun cancelHeyboxReminder(app: CheckInApp) {
+        app.getSystemService(NotificationManager::class.java).cancel(HEYBOX_REMINDER_ID)
     }
 
     private fun notificationsEnabled(app: CheckInApp) =
