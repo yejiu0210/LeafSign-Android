@@ -10,8 +10,8 @@ android {
         applicationId = "cn.onetap.checkin"
         minSdk = 26
         targetSdk = 36
-        versionCode = 25
-        versionName = "0.5.15"
+        versionCode = 26
+        versionName = "0.5.16"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     buildFeatures { compose = true; buildConfig = true; aidl = true }

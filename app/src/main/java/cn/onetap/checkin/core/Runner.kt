@@ -1,13 +1,14 @@
 package cn.onetap.checkin.core
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.sync.Mutex
@@ -37,6 +38,7 @@ class Runner(private val store: StateStore, private val adapters: Map<Platform,P
         selection: TargetSelection? = null,
         progress: (RunProgress) -> Unit = {}
     ): Int? {
+        val recordIds = ConcurrentHashMap.newKeySet<String>()
         if (!mutex.tryLock()) return null
         try {
             val snapshot = store.read()
@@ -51,11 +53,25 @@ class Runner(private val store: StateStore, private val adapters: Map<Platform,P
             val reporter = ProgressReporter(work.sumOf { it.targets.size }, progress)
             reporter.publish()
             coroutineScope {
-                work.forEach { plan -> launch(Dispatchers.IO) {
-                    accounts.withPermit { runAccount(snapshot, plan, reporter) }
-                } }
+                work.map { plan -> async(Dispatchers.IO) {
+                    accounts.withPermit { runAccount(snapshot, plan, reporter, recordIds) }
+                } }.awaitAll()
             }
             return reporter.completed
+        } catch (e: Throwable) {
+            if (recordIds.isNotEmpty()) try {
+                // All account and target coroutines have exited, but this run still holds the mutex.
+                withContext(NonCancellable) {
+                    store.update { state -> state.copy(records = state.records.map { record ->
+                        if (record.id in recordIds && record.status == TaskStatus.RUNNING)
+                            record.copy(status = TaskStatus.INTERRUPTED, message = "被中断了，结果未确认", diagnostic = "")
+                        else record
+                    }) }
+                }
+            } catch (cleanupError: Throwable) {
+                if (cleanupError !== e) e.addSuppressed(cleanupError)
+            }
+            throw e
         } finally { mutex.unlock() }
     }
 
@@ -100,7 +116,9 @@ class Runner(private val store: StateStore, private val adapters: Map<Platform,P
         return AccountPlan(account, (selected + if (validation == null) added else emptyList()).distinctBy { it.id }, currentTargetIds, validation)
     }
 
-    private suspend fun runAccount(snapshot: AppState, plan: AccountPlan, reporter: ProgressReporter) {
+    private suspend fun runAccount(
+        snapshot: AppState, plan: AccountPlan, reporter: ProgressReporter, recordIds: MutableSet<String>
+    ) {
         currentCoroutineContext().ensureActive()
         val (account, targets, currentTargetIds, validation) = plan
         val adapter = adapters.getValue(account.platform)
@@ -119,6 +137,7 @@ class Runner(private val store: StateStore, private val adapters: Map<Platform,P
             val stopped = stopAccount.get() ?: stoppedGroups[order]
             val label = "${account.platform.title} · ${account.note.ifBlank { account.displayName }} · ${target.label}"
             val record = Record(accountId=account.id,platform=account.platform,accountLabel=account.note.ifBlank { account.displayName },targetId=target.id,task=listOf(target.game,target.label,target.server).filter { it.isNotBlank() }.joinToString(" · "),period=Rules.period(target),status=TaskStatus.RUNNING,message="正在执行")
+            recordIds.add(record.id)
             store.update { it.copy(records=(it.records+record).takeLast(3000)) }
             if (stopped == null && validation == null && target.id in currentTargetIds) reporter.start(record.id, label)
             val result = validationResult ?: stopped?.interrupted() ?: if(target.id !in currentTargetIds) TaskResult(TaskStatus.UNBOUND,"这一项已不在账号里，请在账号页刷新") else try {
@@ -134,11 +153,7 @@ class Runner(private val store: StateStore, private val adapters: Map<Platform,P
                     if(freshCheckRequired) TaskResult(TaskStatus.UNKNOWN,"结果未确认，请稍后重试")
                     else TaskResult(prior!!.status,"今日已签到",prior.diagnostic,prior.experienceState,stats=prior.stats)
                 } else executeWithReconciliation(adapter,account,target)
-            } catch(e: CancellationException) {
-                finish(record,TaskResult(TaskStatus.INTERRUPTED,"被中断了，结果未确认"))
-                reporter.finish(record.id, "$label · ${TaskStatus.INTERRUPTED.title}", TaskStatus.INTERRUPTED)
-                throw e
-            }
+            } catch(e: CancellationException) { throw e }
               catch(e: Exception) { failure(e,account.credential) }
             if (result.status == TaskStatus.EXPIRED) stopAccount.compareAndSet(null, StopCause(target.label, result.status))
             if (result.status == TaskStatus.MANUAL) stoppedGroups.putIfAbsent(order, StopCause(target.label, result.status))
@@ -157,7 +172,7 @@ class Runner(private val store: StateStore, private val adapters: Map<Platform,P
         val groups = targets.sortedBy(adapter::executionOrder).groupBy(adapter::executionOrder)
         for ((order, group) in groups) {
             if (concurrency == 1) for (target in group) runTarget(target, order)
-            else coroutineScope { group.forEach { target -> launch { permits.withPermit { runTarget(target, order) } } } }
+            else coroutineScope { group.map { target -> async { permits.withPermit { runTarget(target, order) } } }.awaitAll() }
         }
     }
 

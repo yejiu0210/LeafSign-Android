@@ -1,6 +1,10 @@
 package cn.onetap.checkin.core
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
 import org.junit.Test
 import java.util.concurrent.ConcurrentHashMap
@@ -31,6 +35,76 @@ class RunnerConcurrencyTest {
             Identity(it.userId, it.displayName, it.targets, updatedCredential=credential)
         }
         override fun execute(credential: String, target: Target) = action(credential, target)
+    }
+
+    @Test fun cancellingRunInterruptsOnlyItsUnfinishedRecordsBeforeUnlocking() = runBlocking {
+        val accounts = accounts(1, 2)
+        val historic = Record(accountId=accounts.single().id, platform=Platform.SKLAND, accountLabel="旧记录",
+            targetId="target-2", task="旧任务", period="old", status=TaskStatus.RUNNING, message="正在执行")
+        val backing = MemoryStore(AppState(accounts=accounts, records=listOf(historic)))
+        val store = object : StateStore by backing {
+            override fun update(change: (AppState) -> AppState): AppState = backing.update { before ->
+                change(before).also { after ->
+                    if (after.records.any { it.status == TaskStatus.INTERRUPTED }) assertTrue(Runner.mutex.isLocked)
+                }
+            }
+        }
+        val entered = CompletableDeferred<Unit>()
+        val block = CountDownLatch(1)
+        val adapter = FakeAdapter(accounts) { _, target ->
+            if (target.id == "target-2") {
+                entered.complete(Unit)
+                block.await()
+            }
+            TaskResult(TaskStatus.SUCCESS, "fixture")
+        }
+        val runner = Runner(store, mapOf(Platform.SKLAND to adapter))
+        val observed = CompletableDeferred<CancellationException>()
+        val run = async {
+            try {
+                runner.run()
+            } catch (e: CancellationException) {
+                observed.complete(e)
+                throw e
+            }
+        }
+        try {
+            withTimeout(5_000) {
+                entered.await()
+                assertEquals(TaskStatus.RUNNING, store.read().records.last().status)
+                run.cancel(CancellationException("cancel fixture"))
+                run.join()
+            }
+        } finally {
+            block.countDown()
+        }
+        assertTrue(observed.isCompleted)
+        assertEquals("cancel fixture", observed.await().message)
+        assertFalse(Runner.mutex.isLocked)
+        val records = store.read().records
+        assertEquals(3, records.size)
+        assertEquals(historic, records[0])
+        assertEquals(TaskStatus.SUCCESS, records[1].status)
+        assertEquals("fixture", records[1].message)
+        assertEquals(TaskStatus.INTERRUPTED, records[2].status)
+        assertEquals("被中断了，结果未确认", records[2].message)
+    }
+
+    @Test fun failureFromTargetStartInterruptsItsRecordAndPropagates() = runBlocking {
+        for (failure in listOf(IllegalStateException("progress fixture"), CancellationException("target cancelled"))) {
+            val accounts = accounts(1, 1)
+            val store = MemoryStore(AppState(accounts=accounts))
+            val adapter = FakeAdapter(accounts, maxTargetConcurrency = 2) { _, _ -> error("target must not execute") }
+            val runner = Runner(store, mapOf(Platform.SKLAND to adapter))
+            val result = runCatching {
+                runner.tryRun(onlyFailed = false, discoverNewTargets = false) {
+                    if (it.running.isNotEmpty()) throw failure
+                }
+            }
+            assertEquals(failure.javaClass, result.exceptionOrNull()?.javaClass)
+            assertEquals(failure.message, result.exceptionOrNull()?.message)
+            assertEquals(TaskStatus.INTERRUPTED, store.read().records.single().status)
+        }
     }
 
     @Test fun accountsRunFasterInParallelAndConcurrencyOneIsSerial() = runBlocking {
