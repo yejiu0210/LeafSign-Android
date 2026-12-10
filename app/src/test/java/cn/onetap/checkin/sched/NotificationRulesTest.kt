@@ -18,14 +18,14 @@ class NotificationRulesTest {
             manual.copy(platform = Platform.SKLAND),
             manual.copy(targetId = "other")
         )
-        for (source in listOf("alarm", "backup", "shizuku", "catchup", "retry")) {
+        for (source in listOf("alarm", "backup", "shizuku", "catchup", "retry", "test")) {
             assertFalse(needsHeyboxReminder(source, emptyList()))
             assertFalse(needsHeyboxReminder(source, otherRecords))
             assertTrue(needsHeyboxReminder(source, otherRecords + manual))
             assertEquals(manual, heyboxReminderRecord(source, otherRecords + manual))
             assertEquals(0, newRetryableItemCount(source, listOf(manual)))
         }
-        for (source in listOf("test", "manual", "external")) {
+        for (source in listOf("manual", "external", "heybox")) {
             assertFalse(needsHeyboxReminder(source, listOf(manual)))
         }
     }
@@ -40,6 +40,10 @@ class NotificationRulesTest {
         assertFalse(shouldAutoOpenHeybox(true, ShizukuState.READY, today, today))
         assertTrue(shouldAutoOpenHeybox(true, ShizukuState.READY, yesterday, today))
         assertTrue(shouldAutoOpenHeybox(true, ShizukuState.READY, null, today))
+        // 测试运行不受每天一次的限制，但仍要求开关和 Shizuku
+        assertTrue(shouldAutoOpenHeybox(true, ShizukuState.READY, today, today, force = true))
+        assertFalse(shouldAutoOpenHeybox(false, ShizukuState.READY, today, today, force = true))
+        assertFalse(shouldAutoOpenHeybox(true, ShizukuState.NOT_RUNNING, today, today, force = true))
     }
 
     @Test fun everySkipIsSilentRegardlessOfSwitchAndFailureBudget() {

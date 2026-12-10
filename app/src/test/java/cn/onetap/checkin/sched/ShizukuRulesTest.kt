@@ -28,8 +28,12 @@ class ShizukuRulesTest {
     }
 
     @Test fun heyboxCommandsOnlyUseFixedArguments() {
+        assertEquals(listOf("/system/bin/am", "start", "-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER",
+            "-f", "0x10200000", "-p", "com.max.xiaoheihe"), openHeyboxCommand())
         assertEquals(listOf("/system/bin/monkey", "-p", "com.max.xiaoheihe", "-c", "android.intent.category.LAUNCHER", "1"),
-            openHeyboxCommand())
-        assertEquals(listOf("/system/bin/input", "keyevent", "KEYCODE_HOME"), returnHomeCommand())
+            openHeyboxFallbackCommand())
+        assertEquals(listOf("/system/bin/am", "start", "-a", "android.intent.action.MAIN", "-c", "android.intent.category.HOME",
+            "-f", "0x10000000"), returnHomeCommand())
+        assertEquals(listOf("/system/bin/input", "keyevent", "KEYCODE_HOME"), returnHomeFallbackCommand())
     }
 }

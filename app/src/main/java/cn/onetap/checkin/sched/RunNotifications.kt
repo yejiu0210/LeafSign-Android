@@ -16,7 +16,7 @@ import cn.onetap.checkin.core.RunProgress
 import cn.onetap.checkin.core.TaskStatus
 import cn.onetap.checkin.platform.HeyboxAdapter
 
-private val heyboxReminderSources = setOf("alarm", "backup", "shizuku", "catchup", RETRY_SOURCE)
+private val heyboxReminderSources = setOf("alarm", "backup", "shizuku", "catchup", RETRY_SOURCE, "test")
 
 internal fun needsHeyboxReminder(source: String, newRecords: List<Record>): Boolean =
     heyboxReminderRecord(source, newRecords) != null

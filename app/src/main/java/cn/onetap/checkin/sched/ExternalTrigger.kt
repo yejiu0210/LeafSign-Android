@@ -9,7 +9,7 @@ import java.security.SecureRandom
 internal fun trustedTriggerSource(source: String?, suppliedToken: String?, expectedToken: String): String {
     val validToken = expectedToken.isNotBlank() && suppliedToken != null &&
         MessageDigest.isEqual(expectedToken.toByteArray(Charsets.UTF_8), suppliedToken.toByteArray(Charsets.UTF_8))
-    return if (validToken && source in setOf("alarm", "test", "catchup", "backup", "shizuku", RETRY_SOURCE)) source!! else "shizuku"
+    return if (validToken && source in setOf("alarm", "test", "catchup", "backup", "shizuku", RETRY_SOURCE, HEYBOX_SOURCE)) source!! else "shizuku"
 }
 
 internal object ExternalTrigger {

@@ -70,7 +70,11 @@ class CatchUpWorker(context: Context, params: WorkerParameters) : AutoRunWorker(
 class BackupCheckWorker(context: Context, params: WorkerParameters) : AutoRunWorker(context, params) {
     override suspend fun doWork(): Result {
         try {
-            if (!shouldCatchUp(app.store.read().settings, System.currentTimeMillis())) return Result.success()
+            if (!shouldCatchUp(app.store.read().settings, System.currentTimeMillis())) {
+                // 解锁时进程不在、没收到解锁广播的话，在这里补开小黑盒。
+                return if (HeyboxUnlock.pending(app) && screenUnlocked(applicationContext)) runInForeground(HEYBOX_SOURCE)
+                    else Result.success()
+            }
             if (!AutoRun.hasValidatedNetwork(applicationContext)) {
                 SchedRunLog.noNetworkOnce(applicationContext)
                 return Result.success()

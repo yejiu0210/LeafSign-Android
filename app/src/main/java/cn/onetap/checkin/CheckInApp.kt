@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import androidx.core.app.NotificationCompat
 import cn.onetap.checkin.core.*
 import cn.onetap.checkin.platform.*
+import cn.onetap.checkin.sched.HeyboxUnlock
 import cn.onetap.checkin.sched.Scheduler
 import cn.onetap.checkin.sched.ShizukuBridge
 import kotlinx.coroutines.*
@@ -38,6 +39,7 @@ class CheckInApp : Application() {
                 try { scheduler.catchUpIfDue(this@CheckInApp) }
                 catch (e: Exception) { scheduler.record("catchup", "失败：${e.javaClass.simpleName}") }
             }
+            HeyboxUnlock.register(this)
         }
     }
     fun refresh() { state.value=store.read() }

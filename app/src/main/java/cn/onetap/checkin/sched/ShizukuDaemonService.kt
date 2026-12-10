@@ -18,9 +18,11 @@ class ShizukuDaemonService() : IShizukuDaemon.Stub() {
         return runFixedCommand(command).reply()
     }
 
-    override fun openHeybox(): Boolean = runFixedCommand(openHeyboxCommand()).ok
+    override fun openHeybox(): Boolean =
+        runFixedCommand(openHeyboxCommand()).ok || runFixedCommand(openHeyboxFallbackCommand()).ok
 
-    override fun returnHome(): Boolean = runFixedCommand(returnHomeCommand()).ok
+    override fun returnHome(): Boolean =
+        runFixedCommand(returnHomeCommand()).ok || runFixedCommand(returnHomeFallbackCommand()).ok
 
     private fun runFixedCommand(command: List<String>): DaemonCommandResult = try {
         runDaemonCommand(command)

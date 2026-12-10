@@ -7,6 +7,8 @@ import cn.onetap.checkin.core.StateStore
 import java.time.Instant
 
 internal const val RETRY_SOURCE = "retry"
+/** 定时签到时手机锁着，解锁后再单独打开小黑盒。 */
+internal const val HEYBOX_SOURCE = "heybox"
 internal const val MAX_AUTO_RETRIES = 3
 internal const val RETRY_DELAY_MILLIS = 5 * 60_000L
 private val retryTriggerSources = setOf("alarm", "backup", "shizuku", "catchup", RETRY_SOURCE)
@@ -27,10 +29,12 @@ internal fun newRetryableItemCount(source: String, records: List<Record>): Int =
 internal fun shouldAutoRun(settings: Settings, todayDate: String, source: String): Boolean = when (source) {
     "test" -> true
     RETRY_SOURCE -> canAutoRetry(settings)
+    HEYBOX_SOURCE -> settings.heyboxAutoOpen
     else -> settings.auto && settings.lastAutoRunDate != todayDate
 }
 
 internal fun autoRunSkipSummary(settings: Settings, source: String) = when {
+    source == HEYBOX_SOURCE -> "跳过：未开启自动打开小黑盒"
     !settings.auto -> "跳过：未开启自动签到"
     source == RETRY_SOURCE && !settings.autoRetry -> "跳过：未开启失败重试"
     else -> "跳过：今天已执行"
@@ -44,7 +48,7 @@ internal fun shouldCatchUp(settings: Settings, nowMillis: Long): Boolean {
 
 /** Claim inside Store's transaction; never acquire Runner.mutex here. */
 internal fun claimAutoRun(store: StateStore, todayDate: String, source: String): Boolean {
-    if (source == "test") return true
+    if (source == "test" || source == HEYBOX_SOURCE) return true
     if (source == RETRY_SOURCE) return shouldAutoRun(store.read().settings, todayDate, source)
     var claimed = false
     store.update { state ->

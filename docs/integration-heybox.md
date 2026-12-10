@@ -53,3 +53,11 @@
 
 - `status` 为 `login` / `relogin` 时记为登录失效，提示重新扫码登录。
 - 不调用补签、H 币、抽奖、领奖、分享或评论接口。
+
+## 自动打开（可选，需要 Shizuku）
+
+设置里开了「自动打开小黑盒签到」后，定时签到发现小黑盒还没签，会通过 Shizuku 守护进程执行固定命令拉起小黑盒，等 15 秒复查，没签上再等 10 秒复查一次，然后回到桌面。
+
+- 拉起用 `am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p com.max.xiaoheihe`，回桌面用 `am start -c android.intent.category.HOME`。0.5.15～0.5.16 用的是 `monkey` 和 `input keyevent`。在 MIUI / HyperOS 上，没开「USB 调试（安全设置）」时 shell 不能注入按键，这两个命令会失败，所以现在只作为备用。
+- 手机锁着时，拉起的界面在锁屏后面，小黑盒不会签到。这时先记下来，等用户解锁（`ACTION_USER_PRESENT`）再打开。解锁时一叶签的进程不在的话，由每小时的兜底任务在亮屏解锁时补开。
+- 每天最多自动打开一次；「1 分钟后测试一次」不受这个限制，也不占用当天的次数。

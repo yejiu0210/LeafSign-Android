@@ -1,13 +1,17 @@
 package cn.onetap.checkin.sched
 
+import android.app.KeyguardManager
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.os.PowerManager
 import cn.onetap.checkin.CheckInApp
 import cn.onetap.checkin.core.Record
 import cn.onetap.checkin.core.Rules
 import cn.onetap.checkin.core.Runner
+import cn.onetap.checkin.core.TaskStatus
+import cn.onetap.checkin.platform.HeyboxAdapter
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.callbackFlow
@@ -16,17 +20,30 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 private const val AUTO_RUN_TIMEOUT_MS = 9 * 60_000L
+private const val HEYBOX_PENDING_TIMEOUT_MS = 3 * 60_000L
+internal const val HEYBOX_PREFS = "sched_heybox"
 private const val HEYBOX_ATTEMPT_DATE = "attempt_date"
+internal const val HEYBOX_PENDING_DATE = "pending_date"
+private const val HEYBOX_PENDING_ACCOUNT = "pending_account"
+private const val HEYBOX_PENDING_TARGET = "pending_target"
 
-internal fun shouldAutoOpenHeybox(enabled: Boolean, shizuku: ShizukuState, lastAttemptDate: String?, today: String): Boolean =
-    enabled && shizuku == ShizukuState.READY && lastAttemptDate != today
+/** 测试运行（force）不受每天一次的限制，也不占用当天的次数。 */
+internal fun shouldAutoOpenHeybox(enabled: Boolean, shizuku: ShizukuState, lastAttemptDate: String?, today: String,
+                                  force: Boolean = false): Boolean =
+    enabled && shizuku == ShizukuState.READY && (force || lastAttemptDate != today)
+
+/** 亮屏且已解锁才打开小黑盒：锁屏时拉起的界面在锁屏后面，小黑盒不会签到。 */
+internal fun screenUnlocked(context: Context): Boolean =
+    context.getSystemService(PowerManager::class.java).isInteractive &&
+        !context.getSystemService(KeyguardManager::class.java).isKeyguardLocked
 
 internal object AutoRun {
     private val running = AtomicBoolean()
-    private enum class HeyboxOutcome { SIGNED, UNSIGNED, CANNOT_OPEN }
+    private enum class HeyboxOutcome { SIGNED, UNSIGNED, CANNOT_OPEN, WAIT_UNLOCK }
 
     /** Shared by the service and workers. The daily claim is persisted immediately before execute(). */
     suspend fun run(app: CheckInApp, source: String): String {
+        if (source == HEYBOX_SOURCE) return runPendingHeybox(app)
         val isRetry = source == RETRY_SOURCE
         var owned = !isRetry && running.compareAndSet(false, true)
         var attempt: Int? = null
@@ -92,20 +109,72 @@ internal object AutoRun {
         }
     }
 
+    /** 定时签到时手机锁着，解锁后单独跑这一步：只打开小黑盒、复查、回桌面。 */
+    private suspend fun runPendingHeybox(app: CheckInApp): String {
+        if (!running.compareAndSet(false, true)) return "跳过：正在执行"
+        var record: Record? = null
+        var outcome = HeyboxOutcome.UNSIGNED
+        var summary = "跳过：没有待打开的小黑盒"
+        val startedAt = System.nanoTime()
+        try {
+            summary = withTimeoutOrNull(HEYBOX_PENDING_TIMEOUT_MS) {
+                if (app.storageError.isNotEmpty()) return@withTimeoutOrNull "失败：本地加密数据无法读取"
+                if (app.busy.value || Runner.mutex.isLocked) return@withTimeoutOrNull "跳过：正在执行"
+                val prefs = app.getSharedPreferences(HEYBOX_PREFS, Context.MODE_PRIVATE)
+                if (prefs.getString(HEYBOX_PENDING_DATE, null) != todayDate(System.currentTimeMillis()))
+                    return@withTimeoutOrNull summary
+                val accountId = prefs.getString(HEYBOX_PENDING_ACCOUNT, null)
+                val targetId = prefs.getString(HEYBOX_PENDING_TARGET, null)
+                clearPendingHeybox(app)
+                val state = app.store.read()
+                val account = state.accounts.find { it.id == accountId }
+                val target = account?.targets?.find { it.id == targetId }
+                val latest = if (account != null && target != null) Rules.latest(state, account, target) else null
+                record = latest?.takeIf { it.status == TaskStatus.MANUAL && it.diagnostic == HeyboxAdapter.OPEN_APP_DIAGNOSTIC }
+                    ?: return@withTimeoutOrNull "跳过：小黑盒已经处理过了"
+                if (!awaitNetwork(app)) return@withTimeoutOrNull "跳过：90 秒内没有可用网络"
+                outcome = autoOpenHeybox(app, HEYBOX_SOURCE, record!!) {
+                    HEYBOX_PENDING_TIMEOUT_MS - TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt)
+                }
+                heyboxOutcomeText(outcome)
+            } ?: "失败：执行超时"
+            return summary
+        } finally {
+            withContext(NonCancellable) {
+                // 有待处理记录时由 finishHeyboxReminder 记一条日志，否则记下跳过原因。
+                if (record != null) finishHeyboxReminder(app, HEYBOX_SOURCE, outcome)
+                else runCatching { app.scheduler.record(HEYBOX_SOURCE, summary) }
+                runCatching { app.refresh() }
+            }
+            running.set(false)
+        }
+    }
+
+    private fun clearPendingHeybox(app: CheckInApp) {
+        app.getSharedPreferences(HEYBOX_PREFS, Context.MODE_PRIVATE).edit()
+            .remove(HEYBOX_PENDING_DATE).remove(HEYBOX_PENDING_ACCOUNT).remove(HEYBOX_PENDING_TARGET).commit()
+    }
+
     private suspend fun autoOpenHeybox(app: CheckInApp, source: String, record: Record, remainingMillis: () -> Long): HeyboxOutcome {
-        val prefs = app.getSharedPreferences("sched_heybox", Context.MODE_PRIVATE)
+        val prefs = app.getSharedPreferences(HEYBOX_PREFS, Context.MODE_PRIVATE)
         val today = todayDate(System.currentTimeMillis())
         val enabled = app.store.read().settings.heyboxAutoOpen
-        val shizuku = ShizukuBridge.state.value
+        val force = source == "test"
         val lastAttempt = prefs.getString(HEYBOX_ATTEMPT_DATE, null)
-        if (!shouldAutoOpenHeybox(enabled, shizuku, lastAttempt, today)) {
-            return if (enabled && lastAttempt != today) HeyboxOutcome.CANNOT_OPEN else HeyboxOutcome.UNSIGNED
+        if (!enabled || (!force && lastAttempt == today)) return HeyboxOutcome.UNSIGNED
+        if (!shouldAutoOpenHeybox(enabled, ShizukuBridge.currentState(), lastAttempt, today, force)) return HeyboxOutcome.CANNOT_OPEN
+        if (!screenUnlocked(app)) {
+            // 先记下来，等用户解锁（HeyboxUnlock 收到 USER_PRESENT）再打开；不占用当天的次数。
+            val saved = prefs.edit().putString(HEYBOX_PENDING_DATE, today)
+                .putString(HEYBOX_PENDING_ACCOUNT, record.accountId).putString(HEYBOX_PENDING_TARGET, record.targetId).commit()
+            return if (saved) HeyboxOutcome.WAIT_UNLOCK else HeyboxOutcome.CANNOT_OPEN
         }
         // 复查只能用剩余的时间，拉起和返回桌面各有一个 Shizuku 命令预算。
         if (remainingMillis() <= 2 * SHIZUKU_COMMAND_BUDGET_MS) return HeyboxOutcome.UNSIGNED
         currentCoroutineContext().ensureActive()
-        // 先持久化当日尝试，避免失败、超时或进程重启后再次拉起。
-        if (!prefs.edit().putString(HEYBOX_ATTEMPT_DATE, today).commit()) return HeyboxOutcome.CANNOT_OPEN
+        clearPendingHeybox(app)
+        // 先持久化当日尝试，避免失败、超时或进程重启后再次拉起。测试运行不占用次数。
+        if (!force && !prefs.edit().putString(HEYBOX_ATTEMPT_DATE, today).commit()) return HeyboxOutcome.CANNOT_OPEN
 
         var opened = false
         try {
@@ -141,12 +210,15 @@ internal object AutoRun {
         runCatching {
             if (outcome == HeyboxOutcome.SIGNED) RunNotifications.cancelHeyboxReminder(app)
             else RunNotifications.showHeyboxReminder(app)
-            app.scheduler.record(source, when (outcome) {
-                HeyboxOutcome.SIGNED -> "小黑盒签到成功"
-                HeyboxOutcome.UNSIGNED -> "小黑盒仍未签到，已发提醒"
-                HeyboxOutcome.CANNOT_OPEN -> "无法自动打开小黑盒，已发提醒"
-            })
+            app.scheduler.record(source, heyboxOutcomeText(outcome))
         }.onFailure { runCatching { app.scheduler.record(source, "通知失败：${it.javaClass.simpleName}") } }
+    }
+
+    private fun heyboxOutcomeText(outcome: HeyboxOutcome) = when (outcome) {
+        HeyboxOutcome.SIGNED -> "小黑盒签到成功"
+        HeyboxOutcome.UNSIGNED -> "小黑盒仍未签到，已发提醒"
+        HeyboxOutcome.CANNOT_OPEN -> "无法自动打开小黑盒，已发提醒"
+        HeyboxOutcome.WAIT_UNLOCK -> "手机锁着，解锁后再打开小黑盒"
     }
 
     internal fun recordAndSchedule(app: CheckInApp, source: String, summary: String) {

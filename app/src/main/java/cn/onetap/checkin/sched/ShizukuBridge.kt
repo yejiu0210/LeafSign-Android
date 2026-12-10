@@ -108,6 +108,11 @@ object ShizukuBridge {
         } finally { refresh() }
     }
 
+    /** 现查一次 Shizuku 状态；缓存的 state 在进程刚被闹钟拉起时可能还没刷新。 */
+    internal suspend fun currentState(): ShizukuState = withContext(Dispatchers.IO) {
+        detectState().also { mutableState.value = it }
+    }
+
     internal suspend fun openHeybox(): Boolean = runHeyboxCommand { it.openHeybox() }
 
     internal suspend fun returnHome(): Boolean = runHeyboxCommand { it.returnHome() }

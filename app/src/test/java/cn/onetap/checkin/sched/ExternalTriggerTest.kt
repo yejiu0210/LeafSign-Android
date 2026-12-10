@@ -8,13 +8,13 @@ class ExternalTriggerTest {
     private val token = "0123456789abcdef".repeat(4)
 
     @Test fun privateTokenPreservesEachKnownInternalSource() {
-        for (source in listOf("alarm", "test", "catchup", "backup", "shizuku", "retry")) {
+        for (source in listOf("alarm", "test", "catchup", "backup", "shizuku", "retry", "heybox")) {
             assertEquals(source, trustedTriggerSource(source, token, token))
         }
     }
 
     @Test fun missingWrongAndEmptyTokensCannotAuthorizeTestOrAnyOtherSource() {
-        for (source in listOf("alarm", "test", "catchup", "backup", "shizuku", "retry", "unknown", null)) {
+        for (source in listOf("alarm", "test", "catchup", "backup", "shizuku", "retry", "heybox", "unknown", null)) {
             for (supplied in listOf(null, "", "wrong", token.dropLast(1), "f" + token.drop(1))) {
                 assertEquals("shizuku", trustedTriggerSource(source, supplied, token))
             }
@@ -39,5 +39,12 @@ class ExternalTriggerTest {
     @Test fun receiverForwardingOnlySignsTheAlreadyValidatedSource() {
         val received = trustedTriggerSource("test", "attacker", token)
         assertEquals("shizuku", trustedTriggerSource(received, token, token))
+    }
+
+    @Test fun heyboxUnlockRunFollowsOnlyItsOwnSwitch() {
+        val today = "2026-12-10"
+        assertTrue(shouldAutoRun(Settings(auto = true, lastAutoRunDate = today, heyboxAutoOpen = true), today, HEYBOX_SOURCE))
+        assertFalse(shouldAutoRun(Settings(auto = true, heyboxAutoOpen = false), today, HEYBOX_SOURCE))
+        assertEquals("跳过：未开启自动打开小黑盒", autoRunSkipSummary(Settings(auto = false), HEYBOX_SOURCE))
     }
 }

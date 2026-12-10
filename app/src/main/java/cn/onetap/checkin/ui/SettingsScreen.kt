@@ -139,7 +139,7 @@ internal fun SettingsScreen(
             }
             if (state.accounts.any { it.platform == Platform.HEYBOX }) {
                 SettingSwitch("自动打开小黑盒签到", settings.heyboxAutoOpen, !busy,
-                    description = "需要 Shizuku。定时签到时如果小黑盒还没签，会自动打开小黑盒签到，再回到桌面；正在用手机时会被打断一下") { v ->
+                    description = "需要 Shizuku。定时签到时如果小黑盒还没签，会自动打开小黑盒签到，再回到桌面。手机锁着就等你解锁后再打开，会打断一下") { v ->
                     saveSettings { it.copy(heyboxAutoOpen = v) }
                 }
             }
